@@ -200,11 +200,11 @@ Aspect ratio is strictly validated without cropping, stretching, or padding (`so
 Instead of uploading raw files manually in the Cloudflare dashboard without metadata, launch the local uploader UI:
 
 ```bash
-cp .env.example .env   # Fill in R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME
+cp .env.example .env   # Fill in R2_* credentials and DAGFLOWS_WEBHOOK_URL
 uv run python upload_ui.py --open
 ```
 
-The UI checks your image's aspect ratio against the desired `width × height`, automatically opens a modal crop dialog when they don't match, collects all required R2 custom metadata, validates filename and transparency rules, and uploads directly to `previews/<asset-name>.<ext>`.
+The UI checks your image's aspect ratio against the desired `width × height`, automatically opens a modal crop dialog when they don't match, collects all required R2 custom metadata, validates filename and transparency rules, uploads directly to `previews/<asset-name>.<ext>`, and automatically fires `DAGFLOWS_WEBHOOK_URL` (`POST {}` with `Content-Type: application/json`) to start processing.
 
 ---
 

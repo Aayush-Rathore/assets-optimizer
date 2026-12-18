@@ -1167,7 +1167,25 @@ function renderUploadSuccess(result) {
   }
   els.uploadResult.append(list);
 
-  announcer.textContent = `Upload complete. Stored at ${result.key}.`;
+  const wh = result.webhook;
+  if (wh) {
+    const whLine = document.createElement("p");
+    if (wh.triggered) {
+      const details = [];
+      if (wh.event_id) details.push(`event ${wh.event_id}`);
+      if (typeof wh.deliveries === "number") details.push(`deliveries: ${wh.deliveries}`);
+      whLine.textContent = `Dagflows webhook triggered${details.length ? ` (${details.join(", ")})` : ""}.`;
+    } else if (wh.status === "skipped") {
+      whLine.textContent = "Dagflows webhook skipped (DAGFLOWS_WEBHOOK_URL is not set in .env).";
+    } else {
+      whLine.textContent = `Warning: R2 upload succeeded, but Dagflows webhook failed (${wh.error || "unknown error"}).`;
+    }
+    els.uploadResult.append(whLine);
+  }
+
+  announcer.textContent = wh?.triggered
+    ? `Upload complete. Stored at ${result.key} and triggered Dagflows webhook.`
+    : `Upload complete. Stored at ${result.key}.`;
 }
 
 async function submitUpload() {

@@ -17,6 +17,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import boto3
+import requests
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 from dotenv import load_dotenv
@@ -157,6 +158,81 @@ def get_r2_status(
     }
 
 
+def _resolve_webhook_url(explicit: str | None = None) -> str:
+    raw = (explicit if explicit is not None else os.environ.get("DAGFLOWS_WEBHOOK_URL", "")).strip()
+    if not raw:
+        return ""
+    parsed = urlparse(raw)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return ""
+    return raw
+
+
+def trigger_dagflows_webhook(
+    webhook_url: str | None = None,
+    *,
+    session: Any | None = None,
+    timeout_secs: float = 10.0,
+) -> dict[str, Any]:
+    """Send an empty JSON POST ``{}`` to the configured Dagflows webhook URL."""
+    url = _resolve_webhook_url(webhook_url)
+    if not url:
+        return {
+            "triggered": False,
+            "status": "skipped",
+            "reason": "DAGFLOWS_WEBHOOK_URL is not configured",
+        }
+
+    client = session or requests
+    try:
+        response = client.post(
+            url,
+            headers={"Content-Type": "application/json"},
+            data=b"{}",
+            timeout=timeout_secs,
+        )
+    except requests.RequestException as exc:
+        return {
+            "triggered": False,
+            "status": "failed",
+            "error": f"Webhook request failed: {exc}",
+        }
+
+    event_id: str | None = None
+    deliveries: int | None = None
+    try:
+        body = response.json()
+        if isinstance(body, Mapping):
+            data = body.get("data")
+            if isinstance(data, Mapping):
+                raw_event_id = data.get("event_id")
+                if isinstance(raw_event_id, str):
+                    event_id = raw_event_id
+                raw_deliveries = data.get("deliveries")
+                if isinstance(raw_deliveries, int):
+                    deliveries = raw_deliveries
+    except ValueError:
+        pass
+
+    status_code = int(getattr(response, "status_code", 0) or 0)
+    if 200 <= status_code < 300:
+        return {
+            "triggered": True,
+            "status": "triggered",
+            "status_code": status_code,
+            "event_id": event_id,
+            "deliveries": deliveries,
+        }
+
+    detail = str(getattr(response, "text", "") or "").strip()[:200]
+    return {
+        "triggered": False,
+        "status": "failed",
+        "status_code": status_code,
+        "error": detail or f"Webhook returned HTTP {status_code}",
+    }
+
+
 def upload_preview_asset(
     *,
     filename: str,
@@ -164,6 +240,8 @@ def upload_preview_asset(
     raw_metadata: Mapping[str, Any],
     r2_config: R2Config | None = None,
     s3_client: Any | None = None,
+    webhook_url: str | None = None,
+    webhook_session: Any | None = None,
     max_source_bytes: int = DEFAULT_MAX_SOURCE_BYTES,
     max_dimension: int = DEFAULT_MAX_DIMENSION,
     max_pixels: int = DEFAULT_MAX_PIXELS,
@@ -228,6 +306,7 @@ def upload_preview_asset(
 
     etag = str(response.get("ETag", "")).strip('"')
     cdn_base_url = _resolve_cdn_base_url()
+    webhook_result = trigger_dagflows_webhook(webhook_url, session=webhook_session)
 
     return {
         "ok": True,
@@ -242,6 +321,7 @@ def upload_preview_asset(
         "source_format": inspected.source_format,
         "has_transparent_pixels": inspected.has_transparent_pixels,
         "metadata": r2_metadata,
+        "webhook": webhook_result,
         "expected_outputs": [
             {
                 "format": fmt,
@@ -286,11 +366,15 @@ class AssetUploaderHandler(BaseHTTPRequestHandler):
         ui_dir: Path = UI_DIR,
         r2_config: R2Config | None = None,
         s3_client: Any | None = None,
+        webhook_url: str | None = None,
+        webhook_session: Any | None = None,
         **kwargs: Any,
     ) -> None:
         self._ui_dir = ui_dir
         self._r2_config = r2_config
         self._s3_client = s3_client
+        self._webhook_url = webhook_url
+        self._webhook_session = webhook_session
         super().__init__(*args, **kwargs)
 
     def log_message(self, format: str, *args: Any) -> None:
@@ -379,6 +463,8 @@ class AssetUploaderHandler(BaseHTTPRequestHandler):
                 raw_metadata=metadata,
                 r2_config=self._r2_config,
                 s3_client=self._s3_client,
+                webhook_url=self._webhook_url,
+                webhook_session=self._webhook_session,
             )
             self._send_json(HTTPStatus.OK, result)
         except ConfigurationError as exc:

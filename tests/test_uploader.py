@@ -11,8 +11,13 @@ import pytest
 
 from shared.config import R2Config
 from shared.errors import CorruptedImageError, ValidationError
-from tests.conftest import FakeS3Client, make_png_bytes
-from upload_ui import AssetUploaderHandler, get_r2_status, upload_preview_asset
+from tests.conftest import FakeHTTPResponse, FakeS3Client, make_png_bytes
+from upload_ui import (
+    AssetUploaderHandler,
+    get_r2_status,
+    trigger_dagflows_webhook,
+    upload_preview_asset,
+)
 
 
 class FakeUploaderS3Client(FakeS3Client):
@@ -291,3 +296,90 @@ def test_http_handler_serves_ui_status_and_uploads(r2_config: R2Config) -> None:
         method="GET", path="/nonexistent", r2_config=r2_config, s3_client=fake_s3
     )
     assert status == 404
+
+
+class _FakeWebhookSession:
+    def __init__(self, response: FakeHTTPResponse) -> None:
+        self.response = response
+        self.calls: list[dict[str, Any]] = []
+
+    def post(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str],
+        data: bytes,
+        timeout: float,
+    ) -> FakeHTTPResponse:
+        self.calls.append({"url": url, "headers": headers, "data": data, "timeout": timeout})
+        return self.response
+
+
+def test_trigger_dagflows_webhook_posts_empty_json_object(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DAGFLOWS_WEBHOOK_URL", raising=False)
+    skipped = trigger_dagflows_webhook()
+    assert skipped["triggered"] is False
+    assert skipped["status"] == "skipped"
+
+    session = _FakeWebhookSession(
+        FakeHTTPResponse(
+            202,
+            {"data": {"event_id": "evt-123", "deliveries": 1, "duplicate": False}},
+        )
+    )
+    triggered = trigger_dagflows_webhook(
+        "https://hooks.dagflows.com/hooks/test",
+        session=session,
+    )
+    assert triggered == {
+        "triggered": True,
+        "status": "triggered",
+        "status_code": 202,
+        "event_id": "evt-123",
+        "deliveries": 1,
+    }
+    assert session.calls == [
+        {
+            "url": "https://hooks.dagflows.com/hooks/test",
+            "headers": {"Content-Type": "application/json"},
+            "data": b"{}",
+            "timeout": 10.0,
+        }
+    ]
+
+
+def test_upload_preview_asset_fires_webhook_and_preserves_upload_on_webhook_error(
+    r2_config: R2Config,
+) -> None:
+    fake_s3 = FakeUploaderS3Client(bucket_name="foodazy")
+    ok_session = _FakeWebhookSession(
+        FakeHTTPResponse(200, {"data": {"event_id": "evt-ok", "deliveries": 1}})
+    )
+    result = upload_preview_asset(
+        filename="samosa.png",
+        image_bytes=make_png_bytes(128, 128),
+        raw_metadata=_valid_meta(),
+        r2_config=r2_config,
+        s3_client=fake_s3,
+        webhook_url="https://hooks.dagflows.com/hooks/test",
+        webhook_session=ok_session,
+    )
+    assert result["ok"] is True
+    assert result["webhook"]["triggered"] is True
+    assert result["webhook"]["event_id"] == "evt-ok"
+    assert len(ok_session.calls) == 1
+
+    fail_session = _FakeWebhookSession(FakeHTTPResponse(500, "boom"))
+    result_fail = upload_preview_asset(
+        filename="jalebi.png",
+        image_bytes=make_png_bytes(128, 128),
+        raw_metadata=_valid_meta(),
+        r2_config=r2_config,
+        s3_client=fake_s3,
+        webhook_url="https://hooks.dagflows.com/hooks/test",
+        webhook_session=fail_session,
+    )
+    assert result_fail["ok"] is True
+    assert "previews/jalebi.png" in fake_s3.objects
+    assert result_fail["webhook"]["triggered"] is False
+    assert result_fail["webhook"]["status"] == "failed"
