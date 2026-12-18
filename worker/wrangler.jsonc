@@ -1,0 +1,46 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "foodazy-asset-queue-consumer",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-17",
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "invocation_logs": true
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    }
+  },
+  "r2_buckets": [
+    {
+      "binding": "ASSETS_BUCKET",
+      "bucket_name": "foodazy"
+    }
+  ],
+  "queues": {
+    "consumers": [
+      {
+        "queue": "foodazy-asset-upload-events",
+        "max_batch_size": 1,
+        "max_batch_timeout": 0,
+        "max_retries": 3,
+        "max_concurrency": 1,
+        "retry_delay": 30,
+        "dead_letter_queue": "foodazy-asset-upload-failed"
+      }
+    ]
+  },
+  "vars": {
+    "R2_BUCKET_NAME": "foodazy",
+    "DAGFLOWS_API_BASE_URL": "https://api.dagflows.com/api/v1",
+    "DAGFLOWS_WEBHOOK_URL": "https://example.com",
+    "DAGFLOWS_WORKFLOW_ID": "",
+    "WORKFLOW_POLL_INTERVAL_MS": "3000",
+    "WORKFLOW_POLL_TIMEOUT_MS": "600000"
+  }
+}
