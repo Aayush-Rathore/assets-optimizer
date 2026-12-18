@@ -96,6 +96,32 @@ class FakeS3Client:
         if Bucket != self.bucket_name:
             raise self._client_error("NoSuchBucket", f"No such bucket: {Bucket}", 404)
 
+    def list_objects_v2(
+        self,
+        *,
+        Bucket: str,
+        Prefix: str = "",
+        MaxKeys: int = 1000,
+        ContinuationToken: str | None = None,
+    ) -> dict[str, Any]:
+        self._require_bucket(Bucket)
+        matching = [
+            {"Key": key, "Size": len(obj.body)}
+            for key, obj in sorted(self.objects.items())
+            if key.startswith(Prefix)
+        ]
+        start = int(ContinuationToken) if ContinuationToken is not None else 0
+        page = matching[start : start + MaxKeys]
+        next_index = start + MaxKeys
+        is_truncated = next_index < len(matching)
+        result: dict[str, Any] = {
+            "Contents": page,
+            "IsTruncated": is_truncated,
+        }
+        if is_truncated:
+            result["NextContinuationToken"] = str(next_index)
+        return result
+
     def head_object(self, *, Bucket: str, Key: str) -> dict[str, Any]:
         self._require_bucket(Bucket)
         obj = self.objects.get(Key)

@@ -463,24 +463,110 @@ def test_workflow_node_refs_execute_with_env_vars(
     monkeypatch.setenv("D1_DATABASE_ID", "db-123")
     monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "cf-token-123")
 
+    fake_s3.seed("previews/", b"")
     fake_s3.seed(
         "previews/pizza.png",
         make_png_bytes(256, 256),
         metadata=_meta(formats="webp,avif"),
     )
+    fake_s3.seed(
+        "previews/burger.png",
+        make_png_bytes(128, 128),
+        metadata=_meta(formats="webp"),
+    )
     monkeypatch.setattr("shared.r2_client.boto3.client", lambda *args, **kwargs: fake_s3)
     monkeypatch.setattr("shared.d1_client.requests.Session", lambda: fake_d1_session)
 
-    node1_out = process_and_upload_asset(_event("previews/pizza.png"))
+    node1_out = process_and_upload_asset()
+    assert node1_out["total_found"] == 2
+    assert node1_out["processed_count"] == 2
+    assert node1_out["failed_count"] == 0
+
     node2_out = update_asset_configuration(node1_out)
 
-    assert node2_out["asset_name"] == "pizza"
-    assert node2_out["primary_url"] == "https://cdn.foodazy.com/assets/pizza.webp"
-    assert node2_out["d1_status"] == "updated"
-    assert node2_out["preview_cleanup_status"] == "deleted"
+    assert node2_out["total_found"] == 2
+    assert node2_out["succeeded_count"] == 2
+    assert node2_out["failed_count"] == 0
+    assert node2_out["skipped_count"] == 0
+    assert [r["asset_name"] for r in node2_out["results"]] == ["burger", "pizza"]
     assert "previews/pizza.png" not in fake_s3.objects
+    assert "previews/burger.png" not in fake_s3.objects
     assert "assets/pizza.webp" in fake_s3.objects
     assert "assets/pizza.avif" in fake_s3.objects
+    assert "assets/burger.webp" in fake_s3.objects
+
+
+def test_manual_batch_empty_previews_is_clean_noop(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_s3: FakeS3Client,
+    fake_d1_session: FakeD1Session,
+) -> None:
+    monkeypatch.setenv("R2_ACCOUNT_ID", "acc-123")
+    monkeypatch.setenv("R2_ACCESS_KEY_ID", "r2-key")
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "r2-secret")
+    monkeypatch.setenv("R2_BUCKET_NAME", "foodazy")
+    monkeypatch.setenv("CDN_BASE_URL", "https://cdn.foodazy.com")
+    for key in ("CLOUDFLARE_ACCOUNT_ID", "D1_DATABASE_ID", "CLOUDFLARE_API_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+
+    fake_s3.seed("previews/", b"")
+    monkeypatch.setattr("shared.r2_client.boto3.client", lambda *args, **kwargs: fake_s3)
+
+    node1_out = process_and_upload_asset()
+    node2_out = update_asset_configuration(node1_out)
+
+    assert node1_out["total_found"] == 0
+    assert node1_out["processed_count"] == 0
+    assert node2_out["succeeded_count"] == 0
+    assert node2_out["failed_count"] == 0
+    assert node2_out["results"] == []
+    assert fake_d1_session.requests_log == []
+
+
+def test_manual_batch_isolates_invalid_nested_and_missing_meta_assets(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_s3: FakeS3Client,
+    fake_d1_session: FakeD1Session,
+) -> None:
+    monkeypatch.setenv("R2_ACCOUNT_ID", "acc-123")
+    monkeypatch.setenv("R2_ACCESS_KEY_ID", "r2-key")
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "r2-secret")
+    monkeypatch.setenv("R2_BUCKET_NAME", "foodazy")
+    monkeypatch.setenv("CDN_BASE_URL", "https://cdn.foodazy.com")
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "cf-acc-123")
+    monkeypatch.setenv("D1_DATABASE_ID", "db-123")
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "cf-token-123")
+
+    fake_s3.seed("previews/", b"")
+    fake_s3.seed("previews/pav_bhaji.png", make_png_bytes(128, 128), metadata=_meta())
+    fake_s3.seed("previews/bad name (1).png", make_png_bytes(128, 128), metadata=_meta())
+    fake_s3.seed("previews/no_meta.png", make_png_bytes(128, 128), metadata={})
+    fake_s3.seed("previews/nested/skip.png", make_png_bytes(128, 128), metadata=_meta())
+
+    monkeypatch.setattr("shared.r2_client.boto3.client", lambda *args, **kwargs: fake_s3)
+    monkeypatch.setattr("shared.d1_client.requests.Session", lambda: fake_d1_session)
+
+    node1_out = process_and_upload_asset()
+    node2_out = update_asset_configuration(node1_out)
+
+    assert node2_out["total_found"] == 4
+    assert node2_out["succeeded_count"] == 1
+    assert node2_out["failed_count"] == 2
+    assert node2_out["skipped_count"] == 1
+    assert [r["asset_name"] for r in node2_out["results"]] == ["pav_bhaji"]
+    assert {f["source_key"] for f in node2_out["failures"]} == {
+        "previews/bad name (1).png",
+        "previews/no_meta.png",
+    }
+    assert node2_out["skipped"] == [
+        {"source_key": "previews/nested/skip.png", "reason": "nested_preview"}
+    ]
+    # Valid preview deleted; invalid previews retained for inspection.
+    assert "previews/pav_bhaji.png" not in fake_s3.objects
+    assert "assets/pav_bhaji.webp" in fake_s3.objects
+    assert "previews/bad name (1).png" in fake_s3.objects
+    assert "previews/no_meta.png" in fake_s3.objects
+    assert "previews/nested/skip.png" in fake_s3.objects
 
 
 def test_dagflows_manifest_has_exactly_two_nodes() -> None:
@@ -492,17 +578,14 @@ def test_dagflows_manifest_has_exactly_two_nodes() -> None:
     ]
     assert manifest["nodes"][0]["triggered_by"] == ["asset_uploaded"]
     assert manifest["nodes"][1]["depends"] == ["process_and_upload_asset"]
+    assert "schema" not in manifest["triggers"][0]
 
 
 def test_dagflows_dev_run_envelope_reports_structured_failure_on_missing_creds(
     tmp_path: Path,
 ) -> None:
-    fixture = {
-        "eventId": "evt-cli",
-        "source": {"bucket": "foodazy", "key": "previews/pizza.png"},
-    }
     fixture_file = tmp_path / "event.json"
-    fixture_file.write_text(json.dumps(fixture), encoding="utf-8")
+    fixture_file.write_text("{}", encoding="utf-8")
 
     env = dict(os.environ)
     for k in (

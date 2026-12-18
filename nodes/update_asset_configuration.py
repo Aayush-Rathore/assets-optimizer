@@ -9,8 +9,17 @@ from dagflows.runtime import Ctx
 
 from shared.config import load_d1_config, load_r2_config
 from shared.d1_client import D1Client
-from shared.errors import StorageError
-from shared.models import D1Variant, Node1Output, Node2Output, PreviewCleanupResult
+from shared.errors import ConfigurationError, PipelineError, StorageError
+from shared.models import (
+    AssetFailure,
+    D1Variant,
+    Node1BatchOutput,
+    Node1Output,
+    Node2BatchOutput,
+    Node2Output,
+    PreviewCleanupResult,
+    SkippedPreview,
+)
 from shared.r2_client import R2Client
 from shared.validators import validate_node1_output
 
@@ -98,9 +107,96 @@ def execute_update_and_cleanup(
     }
 
 
-def update_asset_configuration(
-    payload: Node1Output,
+def execute_update_all_configurations(
+    payload: Node1BatchOutput | dict[str, Any],
+    *,
     ctx: Ctx | None = None,
-) -> Node2Output:
-    """Node 2 entrypoint: upsert D1 configuration as public and delete original R2 preview."""
-    return execute_update_and_cleanup(payload, ctx=ctx)
+    d1_client: D1Client | None = None,
+    r2_client: R2Client | None = None,
+) -> Node2BatchOutput:
+    """Upsert D1 configs and delete original previews sequentially for a Node 1 batch."""
+    logger = _log(ctx)
+
+    processed_items = list(payload.get("processed") or [])
+    prior_failures: list[AssetFailure] = list(payload.get("failed") or [])
+    skipped: list[SkippedPreview] = list(payload.get("skipped") or [])
+    total_found = int(
+        payload.get("total_found", len(processed_items) + len(prior_failures) + len(skipped))
+    )
+
+    if not processed_items:
+        logger.info(
+            "node=update_asset_configuration no_assets_to_finalize total=%d failed=%d skipped=%d",
+            total_found,
+            len(prior_failures),
+            len(skipped),
+        )
+        return {
+            "total_found": total_found,
+            "succeeded_count": 0,
+            "failed_count": len(prior_failures),
+            "skipped_count": len(skipped),
+            "results": [],
+            "failures": prior_failures,
+            "skipped": skipped,
+        }
+
+    db = d1_client or D1Client(load_d1_config())
+    storage = r2_client or R2Client(load_r2_config())
+
+    results: list[Node2Output] = []
+    failures: list[AssetFailure] = list(prior_failures)
+
+    for item in processed_items:
+        source_key = str(item.get("source_key", ""))
+        try:
+            res = execute_update_and_cleanup(
+                item,
+                ctx=ctx,
+                d1_client=db,
+                r2_client=storage,
+            )
+            results.append(res)
+        except ConfigurationError:
+            raise
+        except PipelineError as exc:
+            logger.warning(
+                "asset_finalize_failed key=%s code=%s error=%s",
+                source_key,
+                exc.code,
+                exc.message,
+            )
+            failures.append(
+                {
+                    "source_key": source_key,
+                    "status": "failed",
+                    "code": exc.code or "PIPELINE_ERROR",
+                    "error": exc.message,
+                }
+            )
+
+    logger.info(
+        "batch_node2_complete total=%d succeeded=%d failed=%d skipped=%d",
+        total_found,
+        len(results),
+        len(failures),
+        len(skipped),
+    )
+
+    return {
+        "total_found": total_found,
+        "succeeded_count": len(results),
+        "failed_count": len(failures),
+        "skipped_count": len(skipped),
+        "results": results,
+        "failures": failures,
+        "skipped": skipped,
+    }
+
+
+def update_asset_configuration(
+    payload: Node1BatchOutput,
+    ctx: Ctx | None = None,
+) -> Node2BatchOutput:
+    """Node 2 entrypoint: upsert D1 configs as public and delete processed previews from R2."""
+    return execute_update_all_configurations(payload, ctx=ctx)

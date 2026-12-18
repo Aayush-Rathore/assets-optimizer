@@ -79,6 +79,47 @@ class R2Client:
     def bucket_name(self) -> str:
         return self._bucket
 
+    def list_preview_objects(self, *, prefix: str = PREVIEW_PREFIX) -> list[str]:
+        """List all object keys under ``previews/``, excluding folder placeholders."""
+        keys: list[str] = []
+        continuation_token: str | None = None
+
+        while True:
+            params: dict[str, Any] = {
+                "Bucket": self._bucket,
+                "Prefix": prefix,
+                "MaxKeys": 1000,
+            }
+            if continuation_token is not None:
+                params["ContinuationToken"] = continuation_token
+
+            try:
+                response = self._client.list_objects_v2(**params)
+            except ClientError as exc:
+                raise _classify_client_error(exc, "list_objects_v2", prefix) from exc
+            except BotoCoreError as exc:
+                raise StorageError(
+                    f"R2 list_objects_v2 transport failure for {prefix!r}: {exc}",
+                    retryable=True,
+                    code="R2_LIST_OBJECTS_FAILED",
+                ) from exc
+
+            for obj in response.get("Contents") or []:
+                key = str(obj.get("Key", ""))
+                if not key or key == prefix or key.endswith("/"):
+                    continue
+                keys.append(key)
+
+            if not response.get("IsTruncated"):
+                break
+            next_token = response.get("NextContinuationToken")
+            if not next_token:
+                break
+            continuation_token = str(next_token)
+
+        keys.sort()
+        return keys
+
     def head_object(self, key: str) -> R2ObjectMetadata:
         """Retrieve object metadata from R2 via ``head_object``."""
         try:

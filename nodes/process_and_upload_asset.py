@@ -10,11 +10,20 @@ from typing import Any
 from dagflows.runtime import Ctx
 
 from shared.config import PipelineSettings, load_pipeline_settings, load_r2_config
+from shared.errors import ConfigurationError, PipelineError
 from shared.image_processor import process_image_file
-from shared.models import AssetUploadEvent, Node1Output, OutputVariant
+from shared.models import (
+    AssetFailure,
+    AssetUploadEvent,
+    Node1BatchOutput,
+    Node1Output,
+    OutputVariant,
+    SkippedPreview,
+)
 from shared.r2_client import R2Client
 from shared.validators import (
     ASSETS_PREFIX,
+    PREVIEW_PREFIX,
     parse_processing_metadata,
     validate_payload_event,
 )
@@ -108,9 +117,83 @@ def execute_process_and_upload(
     }
 
 
-def process_and_upload_asset(
-    payload: AssetUploadEvent,
+def execute_process_all_previews(
+    *,
     ctx: Ctx | None = None,
-) -> Node1Output:
-    """Node 1 entrypoint: fetch, validate, process, and upload all requested variants to R2."""
-    return execute_process_and_upload(payload, ctx=ctx)
+    r2_client: R2Client | None = None,
+    settings: PipelineSettings | None = None,
+) -> Node1BatchOutput:
+    """Scan ``previews/`` and process every direct child asset sequentially."""
+    logger = _log(ctx)
+    client = r2_client or R2Client(load_r2_config())
+    cfg = settings or load_pipeline_settings()
+
+    keys = client.list_preview_objects(prefix=PREVIEW_PREFIX)
+    logger.info("node=process_and_upload_asset mode=batch found=%d", len(keys))
+
+    processed: list[Node1Output] = []
+    failed: list[AssetFailure] = []
+    skipped: list[SkippedPreview] = []
+
+    for key in keys:
+        filename = key[len(PREVIEW_PREFIX) :] if key.startswith(PREVIEW_PREFIX) else key
+        if not filename or "/" in filename or "\\" in filename:
+            logger.info("skipping nested preview key=%s", key)
+            skipped.append({"source_key": key, "reason": "nested_preview"})
+            continue
+
+        event_payload: AssetUploadEvent = {
+            "eventId": f"manual:{key}",
+            "source": {
+                "bucket": client.bucket_name,
+                "key": key,
+            },
+        }
+        try:
+            item_output = execute_process_and_upload(
+                event_payload,
+                ctx=ctx,
+                r2_client=client,
+                settings=cfg,
+            )
+            processed.append(item_output)
+        except ConfigurationError:
+            raise
+        except PipelineError as exc:
+            logger.warning(
+                "asset_processing_failed key=%s code=%s error=%s",
+                key,
+                exc.code,
+                exc.message,
+            )
+            failed.append(
+                {
+                    "source_key": key,
+                    "status": "failed",
+                    "code": exc.code or "PIPELINE_ERROR",
+                    "error": exc.message,
+                }
+            )
+
+    logger.info(
+        "batch_node1_complete total=%d processed=%d failed=%d skipped=%d",
+        len(keys),
+        len(processed),
+        len(failed),
+        len(skipped),
+    )
+
+    return {
+        "total_found": len(keys),
+        "processed_count": len(processed),
+        "failed_count": len(failed),
+        "skipped_count": len(skipped),
+        "processed": processed,
+        "failed": failed,
+        "skipped": skipped,
+    }
+
+
+def process_and_upload_asset(ctx: Ctx | None = None) -> Node1BatchOutput:
+    """Node 1 entrypoint: scan ``previews/`` and process all pending assets sequentially."""
+    return execute_process_all_previews(ctx=ctx)

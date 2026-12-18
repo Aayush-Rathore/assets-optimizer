@@ -1,0 +1,615 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Foodazy Asset Uploader — Crop, Metadata &amp; R2 Upload</title>
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="module" src="./app.js"></script>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="header-inner">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">F</span>
+          <div>
+            <h1 class="brand-title">Foodazy Asset Uploader</h1>
+            <p class="brand-subtitle">
+              Validate, crop to exact aspect ratio, attach R2 metadata, and
+              upload to <code>previews/</code>
+            </p>
+          </div>
+        </div>
+        <div
+          id="r2-status-pill"
+          class="status-pill status-pill--loading"
+          role="status"
+        >
+          Checking R2 connection…
+        </div>
+      </div>
+    </header>
+
+    <main class="page-main">
+      <section
+        id="r2-config-banner"
+        class="banner banner--warning"
+        hidden
+        aria-live="polite"
+      ></section>
+
+      <div class="workspace-grid">
+        <!-- Left column: dropzone + live preview -->
+        <section class="card" aria-labelledby="source-heading">
+          <div class="card-header">
+            <h2 id="source-heading">1. Source Asset</h2>
+            <span class="badge">Max 25 MB · PNG, JPEG, WebP, AVIF</span>
+          </div>
+
+          <div
+            id="dropzone"
+            class="dropzone"
+            tabindex="0"
+            role="button"
+            aria-label="Select or drop an image file to upload"
+          >
+            <input
+              id="file-input"
+              type="file"
+              class="visually-hidden"
+              accept=".png,.jpg,.jpeg,.webp,.avif,image/png,image/jpeg,image/webp,image/avif"
+            />
+            <div class="dropzone-content">
+              <svg
+                class="dropzone-icon"
+                viewBox="0 0 24 24"
+                width="36"
+                height="36"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.75"
+                aria-hidden="true"
+              >
+                <path
+                  d="M12 16V4m0 0-4 4m4-4 4 4"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <p class="dropzone-primary">
+                Drop an image here, paste from clipboard, or
+                <span class="link-like">browse files</span>
+              </p>
+              <p class="dropzone-secondary">
+                If its aspect ratio differs from your target dimensions, the
+                crop dialog opens automatically.
+              </p>
+            </div>
+          </div>
+
+          <div id="preview-panel" class="preview-panel" hidden>
+            <div class="preview-stage">
+              <img id="preview-image" alt="Selected asset preview" />
+            </div>
+
+            <div class="preview-meta">
+              <div class="meta-row">
+                <span class="meta-label">File</span>
+                <span id="preview-file-info" class="meta-value"></span>
+              </div>
+              <div class="meta-row">
+                <span class="meta-label">Dimensions</span>
+                <span id="preview-dim-info" class="meta-value"></span>
+              </div>
+              <div class="meta-row">
+                <span class="meta-label">Transparency</span>
+                <span id="preview-alpha-info" class="meta-value"></span>
+              </div>
+            </div>
+
+            <div id="ratio-status-box" class="ratio-box" role="status">
+              <span id="ratio-status-text"></span>
+            </div>
+
+            <div class="preview-actions">
+              <button
+                type="button"
+                id="open-crop-btn"
+                class="btn btn-secondary"
+              >
+                Crop / Reframe
+              </button>
+              <button
+                type="button"
+                id="revert-crop-btn"
+                class="btn btn-ghost"
+                hidden
+              >
+                Revert to Original
+              </button>
+              <button type="button" id="change-file-btn" class="btn btn-ghost">
+                Choose Another File
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right column: metadata & upload form -->
+        <section class="card" aria-labelledby="metadata-heading">
+          <div class="card-header">
+            <h2 id="metadata-heading">2. Asset Metadata &amp; Upload</h2>
+            <span class="badge"
+              >R2 Key:
+              <code id="r2-key-preview">previews/&lt;name&gt;.png</code></span
+            >
+          </div>
+
+          <form id="asset-form" novalidate aria-labelledby="metadata-heading">
+            <fieldset class="fieldset">
+              <legend>Naming &amp; Target Size</legend>
+
+              <div class="field">
+                <label for="asset-name"
+                  >Asset Name <span aria-hidden="true">*</span></label
+                >
+                <span id="asset-name-hint" class="hint">
+                  Letters, digits, <code>.</code>, <code>_</code>,
+                  <code>-</code> only (1–128 chars, cannot start/end with
+                  <code>.</code> or contain <code>..</code>).
+                </span>
+                <input
+                  id="asset-name"
+                  name="assetName"
+                  type="text"
+                  required
+                  maxlength="128"
+                  pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  enterkeyhint="next"
+                  aria-describedby="asset-name-hint"
+                  data-error="asset-name-error"
+                  placeholder="e.g. pizza-hero"
+                />
+                <div id="asset-name-error" class="error-msg">
+                  <span role="img" aria-label="Error">❌</span> Use 1–128
+                  alphanumeric, <code>.</code>, <code>_</code>, or
+                  <code>-</code> characters without spaces, <code>..</code>, or
+                  trailing dots.
+                </div>
+                <div id="duplicate-notice" class="hint-warning" hidden></div>
+              </div>
+
+              <div class="presets-block">
+                <span class="presets-label">Quick Dimension Presets</span>
+                <div
+                  class="preset-pills"
+                  role="group"
+                  aria-label="Quick dimension presets"
+                >
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    data-w="64"
+                    data-h="64"
+                  >
+                    64×64 (1:1)
+                  </button>
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    data-w="128"
+                    data-h="128"
+                  >
+                    128×128 (1:1)
+                  </button>
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    data-w="512"
+                    data-h="512"
+                  >
+                    512×512 (1:1)
+                  </button>
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    data-w="1280"
+                    data-h="720"
+                  >
+                    1280×720 (16:9)
+                  </button>
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    data-w="800"
+                    data-h="600"
+                  >
+                    800×600 (4:3)
+                  </button>
+                  <button
+                    type="button"
+                    id="match-source-btn"
+                    class="pill-btn"
+                    disabled
+                  >
+                    Match Source
+                  </button>
+                </div>
+              </div>
+
+              <div class="two-col">
+                <div class="field">
+                  <label for="target-width"
+                    >Width (px) <span aria-hidden="true">*</span></label
+                  >
+                  <span id="width-hint" class="hint">Integer 1–10000</span>
+                  <input
+                    id="target-width"
+                    name="width"
+                    type="text"
+                    inputmode="numeric"
+                    pattern="[0-9]+"
+                    required
+                    value="512"
+                    enterkeyhint="next"
+                    aria-describedby="width-hint"
+                    data-error="width-error"
+                  />
+                  <div id="width-error" class="error-msg">
+                    <span role="img" aria-label="Error">❌</span> Enter a whole
+                    number between 1 and 10000.
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label for="target-height"
+                    >Height (px) <span aria-hidden="true">*</span></label
+                  >
+                  <span id="height-hint" class="hint">Integer 1–10000</span>
+                  <input
+                    id="target-height"
+                    name="height"
+                    type="text"
+                    inputmode="numeric"
+                    pattern="[0-9]+"
+                    required
+                    value="512"
+                    enterkeyhint="done"
+                    aria-describedby="height-hint"
+                    data-error="height-error"
+                  />
+                  <div id="height-error" class="error-msg">
+                    <span role="img" aria-label="Error">❌</span> Enter a whole
+                    number between 1 and 10000.
+                  </div>
+                </div>
+              </div>
+            </fieldset>
+
+            <fieldset class="fieldset">
+              <legend>Output Formats <span aria-hidden="true">*</span></legend>
+              <span id="formats-hint" class="hint">
+                Select at least one output format. The first checked format
+                becomes the primary D1 URL.
+              </span>
+              <div
+                class="checkbox-grid"
+                role="group"
+                aria-describedby="formats-hint"
+              >
+                <label class="check-card" for="fmt-webp">
+                  <input
+                    id="fmt-webp"
+                    type="checkbox"
+                    name="formats"
+                    value="webp"
+                    checked
+                  />
+                  <span
+                    ><strong>WebP</strong> <small>Primary default</small></span
+                  >
+                </label>
+                <label class="check-card" for="fmt-avif">
+                  <input
+                    id="fmt-avif"
+                    type="checkbox"
+                    name="formats"
+                    value="avif"
+                    checked
+                  />
+                  <span
+                    ><strong>AVIF</strong> <small>Smallest size</small></span
+                  >
+                </label>
+                <label class="check-card" for="fmt-png">
+                  <input
+                    id="fmt-png"
+                    type="checkbox"
+                    name="formats"
+                    value="png"
+                  />
+                  <span><strong>PNG</strong> <small>Lossless</small></span>
+                </label>
+                <label class="check-card" for="fmt-jpeg">
+                  <input
+                    id="fmt-jpeg"
+                    type="checkbox"
+                    name="formats"
+                    value="jpeg"
+                  />
+                  <span
+                    ><strong>JPEG</strong>
+                    <small>Opaque photos only</small></span
+                  >
+                </label>
+              </div>
+              <div id="formats-error" class="error-msg" hidden>
+                <span role="img" aria-label="Error">❌</span> Select at least
+                one output format.
+              </div>
+            </fieldset>
+
+            <fieldset class="fieldset">
+              <legend>Processing Options</legend>
+
+              <div class="toggle-list">
+                <div class="toggle-item">
+                  <input
+                    id="opt-compress"
+                    type="checkbox"
+                    name="compress"
+                    checked
+                  />
+                  <label for="opt-compress">
+                    <strong>Compress output</strong>
+                    <span class="toggle-desc"
+                      >Optimize quality and file size (uncheck for lossless WebP
+                      / max quality)</span
+                    >
+                  </label>
+                </div>
+
+                <div class="toggle-item">
+                  <input
+                    id="opt-remove-metadata"
+                    type="checkbox"
+                    name="removeMetadata"
+                    checked
+                  />
+                  <label for="opt-remove-metadata">
+                    <strong>Strip EXIF &amp; color metadata</strong>
+                    <span class="toggle-desc"
+                      >Removes camera EXIF, ICC profiles, and PNG text
+                      chunks</span
+                    >
+                  </label>
+                </div>
+
+                <div class="toggle-item">
+                  <input
+                    id="opt-preserve-transparency"
+                    type="checkbox"
+                    name="preserveTransparency"
+                    checked
+                  />
+                  <label for="opt-preserve-transparency">
+                    <strong>Preserve transparency</strong>
+                    <span class="toggle-desc"
+                      >Keep alpha channel; when off, composites transparent
+                      pixels onto white</span
+                    >
+                  </label>
+                </div>
+              </div>
+
+              <div
+                id="jpeg-alpha-warning"
+                class="banner banner--warning banner--inline"
+                hidden
+                role="status"
+              >
+                Transparent pixels were detected in your image. The pipeline
+                rejects <code>jpeg</code> when
+                <code>preserve-transparency</code> is enabled—uncheck
+                <strong>JPEG</strong> or uncheck
+                <strong>Preserve transparency</strong>.
+              </div>
+
+              <div class="contract-summary">
+                <div>
+                  <span class="meta-label">Duplicate Policy:</span>
+                  <code>on-duplicate=replace</code>
+                </div>
+                <div>
+                  <span class="meta-label">D1 Config Key:</span>
+                  <code id="d1-key-preview">assets.&lt;name&gt;</code>
+                </div>
+                <div>
+                  <span class="meta-label">Expected CDN URLs:</span>
+                  <span id="cdn-preview"></span>
+                </div>
+              </div>
+            </fieldset>
+
+            <div
+              id="form-error-summary"
+              class="banner banner--error"
+              hidden
+              role="alert"
+            ></div>
+
+            <div id="upload-progress-wrap" class="progress-wrap" hidden>
+              <div class="progress-header">
+                <label for="upload-progress" id="upload-progress-label"
+                  >Uploading to Cloudflare R2…</label
+                >
+                <span id="upload-progress-pct">0%</span>
+              </div>
+              <progress id="upload-progress" max="100" value="0"></progress>
+            </div>
+
+            <div class="submit-row">
+              <button
+                id="submit-btn"
+                type="submit"
+                class="btn btn-primary btn-lg"
+              >
+                Upload to R2
+              </button>
+            </div>
+          </form>
+
+          <section
+            id="upload-result"
+            class="result-card"
+            hidden
+            aria-live="polite"
+          ></section>
+        </section>
+      </div>
+
+      <section class="card bucket-card" aria-labelledby="bucket-heading">
+        <div class="card-header">
+          <h2 id="bucket-heading">Recent Objects in R2 Bucket</h2>
+          <button
+            type="button"
+            id="refresh-bucket-btn"
+            class="btn btn-ghost btn-sm"
+          >
+            Refresh
+          </button>
+        </div>
+        <div id="bucket-lists" class="bucket-lists">
+          <p class="muted">Loading bucket contents…</p>
+        </div>
+      </section>
+    </main>
+
+    <!-- Native modal dialog for aspect-ratio cropping -->
+    <dialog id="crop-dialog" aria-labelledby="crop-dialog-title">
+      <div class="dialog-shell">
+        <header class="dialog-header">
+          <div>
+            <h1 id="crop-dialog-title">Crop Image to Desired Aspect Ratio</h1>
+            <p id="crop-dialog-subtitle" class="dialog-subtitle"></p>
+          </div>
+          <button
+            type="button"
+            id="crop-close-x"
+            class="btn btn-ghost btn-icon"
+            aria-label="Close crop dialog"
+          >
+            ✕
+          </button>
+        </header>
+
+        <div class="dialog-body">
+          <div
+            class="crop-toolbar"
+            role="group"
+            aria-label="Target aspect ratio options"
+          >
+            <span class="toolbar-label">Ratio:</span>
+            <button
+              type="button"
+              class="pill-btn crop-ratio-btn"
+              data-ratio="target"
+              id="crop-ratio-target-btn"
+            >
+              Target
+            </button>
+            <button
+              type="button"
+              class="pill-btn crop-ratio-btn"
+              data-ratio="1:1"
+            >
+              1:1
+            </button>
+            <button
+              type="button"
+              class="pill-btn crop-ratio-btn"
+              data-ratio="16:9"
+            >
+              16:9
+            </button>
+            <button
+              type="button"
+              class="pill-btn crop-ratio-btn"
+              data-ratio="4:3"
+            >
+              4:3
+            </button>
+            <button
+              type="button"
+              class="pill-btn crop-ratio-btn"
+              data-ratio="3:2"
+            >
+              3:2
+            </button>
+            <button
+              type="button"
+              class="pill-btn crop-ratio-btn"
+              data-ratio="source"
+            >
+              Original
+            </button>
+            <button
+              type="button"
+              id="crop-center-btn"
+              class="btn btn-ghost btn-sm toolbar-right"
+            >
+              Center Max Fit
+            </button>
+          </div>
+
+          <div class="crop-canvas-wrap">
+            <canvas
+              id="crop-canvas"
+              tabindex="0"
+              aria-label="Interactive crop editor. Use pointer drag to move or corner handles to resize. Arrow keys nudge selection; plus and minus keys resize."
+            ></canvas>
+          </div>
+
+          <div class="crop-metrics">
+            <span id="crop-selection-readout">Selection: —</span>
+            <span id="crop-output-readout">Export size: —</span>
+            <span id="crop-upscale-warning" class="upscale-warning" hidden
+              >Selection is smaller than target dimensions and will upscale
+              during processing.</span
+            >
+          </div>
+        </div>
+
+        <footer class="dialog-footer">
+          <button type="button" id="crop-cancel-btn" class="btn btn-ghost">
+            Cancel
+          </button>
+          <div class="dialog-footer-actions">
+            <button
+              type="button"
+              id="crop-apply-btn"
+              class="btn btn-secondary"
+              autofocus
+            >
+              Apply Crop
+            </button>
+            <button
+              type="button"
+              id="crop-apply-upload-btn"
+              class="btn btn-primary"
+            >
+              Apply Crop &amp; Upload
+            </button>
+          </div>
+        </footer>
+      </div>
+    </dialog>
+  </body>
+</html>

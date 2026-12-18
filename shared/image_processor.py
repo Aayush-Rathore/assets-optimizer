@@ -308,15 +308,13 @@ def _encode_variant(
     )
 
 
-def process_image_file(
+def _prepare_validated_source(
     source_path: Path,
     options: ProcessingOptions,
     *,
     max_pixels: int = DEFAULT_MAX_PIXELS,
-) -> tuple[InspectedImage, list[EncodedVariant]]:
-    """Validate, inspect, resize, strip metadata, and encode all requested image variants."""
-    check_encoders_available(options.formats)
-
+) -> tuple[InspectedImage, Image.Image, dict[str, Any]]:
+    """Verify source image, aspect ratio, and color/alpha compatibility for ``options``."""
     source_format, transposed, preserved_info = _open_and_verify(source_path, max_pixels=max_pixels)
     source_width, source_height = transposed.size
 
@@ -342,6 +340,46 @@ def process_image_file(
         preserve_transparency=options.preserve_transparency,
         formats=options.formats,
     )
+    inspected = InspectedImage(
+        source_format=source_format,
+        source_width=source_width,
+        source_height=source_height,
+        has_alpha_channel=has_alpha_data,
+        has_transparent_pixels=has_transparent_pixels,
+    )
+    return inspected, working, preserved_info
+
+
+def validate_source_image(
+    source_path: Path,
+    options: ProcessingOptions,
+    *,
+    max_pixels: int = DEFAULT_MAX_PIXELS,
+) -> InspectedImage:
+    """Validate source image integrity, aspect ratio, and options without encoding."""
+    inspected, working, _ = _prepare_validated_source(
+        source_path,
+        options,
+        max_pixels=max_pixels,
+    )
+    working.close()
+    return inspected
+
+
+def process_image_file(
+    source_path: Path,
+    options: ProcessingOptions,
+    *,
+    max_pixels: int = DEFAULT_MAX_PIXELS,
+) -> tuple[InspectedImage, list[EncodedVariant]]:
+    """Validate, inspect, resize, strip metadata, and encode all requested image variants."""
+    check_encoders_available(options.formats)
+
+    inspected, working, preserved_info = _prepare_validated_source(
+        source_path,
+        options,
+        max_pixels=max_pixels,
+    )
 
     if working.size != (options.width, options.height):
         resized = working.resize((options.width, options.height), Image.Resampling.LANCZOS)
@@ -360,11 +398,4 @@ def process_image_file(
         for fmt in options.formats
     ]
 
-    inspected = InspectedImage(
-        source_format=source_format,
-        source_width=source_width,
-        source_height=source_height,
-        has_alpha_channel=has_alpha_data,
-        has_transparent_pixels=has_transparent_pixels,
-    )
     return inspected, variants

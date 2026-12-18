@@ -83,6 +83,11 @@ Inspected directly against the Cloudflare account (`6764ac6055bdd15d9558b1d0c9f4
 .
 ├── workflow.py                          # Dagflows Workflow ("foodazy-asset-pipeline") with trigger + 2 nodes
 ├── main.py                              # Re-exports workflow & nodes
+├── upload_ui.py                         # Local R2 uploader server with preflight validation
+├── uploader/
+│   ├── index.html                       # Browser asset uploader UI (aspect-ratio crop dialog + metadata)
+│   ├── styles.css                       # Light/dark accessible styling for uploader UI
+│   └── app.js                           # Interactive canvas cropper, metadata validation & upload client
 ├── pyproject.toml                       # uv / Python 3.12 project & tool configuration
 ├── uv.lock                              # Exact pinned dependency lockfile for Dagflows & local dev
 ├── requirements.txt                     # Pip-compatible dependency list
@@ -112,7 +117,8 @@ Inspected directly against the Cloudflare account (`6764ac6055bdd15d9558b1d0c9f4
     ├── test_asset_validation.py         # Key, filename, bucket, metadata validation tests
     ├── test_d1_upsert.py                # Parameterized D1 upsert & error classification tests
     ├── test_image_processor.py          # Pillow encoding, AVIF/WebP, transparency, EXIF tests
-    └── test_pipeline.py                 # All 12 pipeline scenarios + Dagflows manifest/CLI tests
+    ├── test_pipeline.py                 # All 12 pipeline scenarios + Dagflows manifest/CLI tests
+    └── test_uploader.py                 # Local uploader UI server, crop/aspect-ratio & R2 metadata tests
 ```
 
 ---
@@ -189,6 +195,17 @@ Every object uploaded to `previews/<name>.<ext>` must provide R2 custom metadata
 
 Aspect ratio is strictly validated without cropping, stretching, or padding (`source_width * target_height == source_height * target_width`) after EXIF orientation transposition.
 
+### Local Asset Uploader UI (Crop + Metadata + R2 Upload)
+
+Instead of uploading raw files manually in the Cloudflare dashboard without metadata, launch the local uploader UI:
+
+```bash
+cp .env.example .env   # Fill in R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME
+uv run python upload_ui.py --open
+```
+
+The UI checks your image's aspect ratio against the desired `width × height`, automatically opens a modal crop dialog when they don't match, collects all required R2 custom metadata, validates filename and transparency rules, and uploads directly to `previews/<asset-name>.<ext>`.
+
 ---
 
 ## Dagflows Setup & Deployment
@@ -228,7 +245,7 @@ Aspect ratio is strictly validated without cropping, stretching, or padding (`so
 
 ## Testing Instructions
 
-Run Python type checks, linting, formatting checks, and all 56 Python tests:
+Run Python type checks, linting, formatting checks, and all Python tests:
 
 ```bash
 uv run mypy . --strict
@@ -243,9 +260,24 @@ Run JavaScript queue consumer tests (requires Node.js 22+):
 node --test worker/test/index.test.js
 ```
 
-Run a Dagflows node locally against a JSON fixture:
+### Manual Trigger Mode (Free Plan — No R2 Event Notifications Needed)
+
+The Dagflows workflow `foodazy-asset-pipeline` accepts a minimal `{}` trigger (Dagflows webhook ingress requires `Content-Type: application/json` and a JSON body):
+
+```bash
+curl -X POST https://hooks.dagflows.com/hooks/Ak5p1aJoSqiim4wHK4Zg2A \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+When triggered:
+1. **Node 1 (`process_and_upload_asset`)** lists all objects under `foodazy/previews/`, skips folder placeholders and nested paths, validates and encodes each valid image one by one, and uploads variants to `assets/<name>.<fmt>`.
+2. **Node 2 (`update_asset_configuration`)** upserts each processed asset into D1 (`configurations`, `is_public=1`) and deletes its original file from `previews/`.
+3. Per-asset errors (invalid filename, missing metadata, aspect-ratio mismatch, D1 failure) are isolated and reported in the summary while keeping failed previews in `previews/` untouched.
+
+Run a Dagflows node locally with an empty trigger payload:
 
 ```bash
 uv run python -m dagflows --json dev run workflow:process_and_upload_asset \
-  --input asset_uploaded='{"eventId":"evt-1","source":{"bucket":"foodazy","key":"previews/pizza.png"}}'
+  --input asset_uploaded='{}'
 ```
